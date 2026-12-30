@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Engine Explorer</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;700&family=Barlow+Semi+Condensed:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#06150e;--panel:#10281d;--ink:#eef6f0;--mute:#b4cfc0;--line:#2b503d;--hi:#ffb338;color-scheme:dark}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,system-ui,sans-serif}
+header,footer{padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+h1{font:700 26px 'Barlow Semi Condensed',sans-serif;margin:0 auto 0 0}
+button,label{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+input[type=range]{vertical-align:middle;width:110px;accent-color:var(--hi)}
+main{position:relative;height:68vh;height:68svh;min-height:380px}
+.page{max-width:900px;margin:auto;padding:24px 16px}
+#intro{min-height:88vh;min-height:88svh;display:flex;flex-direction:column;justify-content:center;align-items:flex-start}
+#intro h1{font-size:clamp(46px,11vw,96px);line-height:1;margin:0}
+#intro p{font-size:20px;max-width:34em}
+h2{font:700 32px 'Barlow Semi Condensed',sans-serif}
+#engines{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+#engines button{text-align:left;padding:12px}
+#engines b{display:block;font-size:20px}
+#engines small{display:block}
+#viewer[hidden]{display:none}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+#info{position:absolute;left:12px;bottom:12px;max-width:min(360px,calc(100% - 24px));background:var(--panel);border-inline-start:4px solid var(--hi);padding:10px 14px;pointer-events:none}
+#info b{font:700 21px 'Barlow Semi Condensed',sans-serif;display:block}
+#info span{color:var(--mute)}
+#tip{position:absolute;display:none;pointer-events:none;background:var(--ink);color:var(--bg);padding:3px 9px;border-radius:4px;white-space:nowrap}
+#parts{flex-wrap:nowrap;overflow-x:auto}
+#parts button{white-space:nowrap}
+button:hover,select:hover{background:#24543c;border-color:#8fc7a8}
+button[aria-pressed=true]:hover{background:#fff;color:#06150e}
+button:focus-visible{outline:3px solid var(--hi)}
+select{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px}
+</style>
+</head>
+<body>
+<select id="lang" aria-label="Language" style="position:absolute;top:12px;inset-inline-end:12px;font:inherit;padding:6px"><option value="en">English</option><option value="ar">العربية</option><option value="fr">Français</option></select>
+<section id="intro" class="page">
+<h1>Engine Explorer</h1>
+<p>See what is under the hood. Pick an engine, watch it run, take it apart and point at any part to learn its name and job.</p>
+<button id="go">Choose an engine</button>
+</section>
+<section id="options" class="page">
+<h2>Choose an engine</h2>
+<div id="engines"></div>
+<h2>Choose a view</h2>
+<button id="m3" aria-pressed="false">Open in 3D</button>
+<button id="m2" aria-pressed="false">Open in 2D</button>
+</section>
+<section id="viewer" hidden>
+<header>
+<button id="run" aria-pressed="true">Run engine</button>
+<button id="xray" aria-pressed="true">See inside</button>
+<label><span id="sl">Speed</span> <input id="speed" type="range" min="0.1" max="8" step="0.1" value="1.5"></label>
+<label><span id="el">Take apart</span> <input id="explode" type="range" min="0" max="1" step="0.01" value="0"></label>
+<button id="reset">Reset view</button>
+<button id="side" hidden>Switch end / side</button>
+<button id="back">Change engine</button>
+</header>
+<main><canvas id="c"></canvas><div id="tip"></div><div id="info" aria-live="polite"></div></main>
+<footer id="parts"></footer>
+</section>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const ROLE={
+'Engine block':'The main body. It holds the cylinders and supports the crankshaft.',
+'Cylinder liner':'The smooth tube each piston slides in. It seals in combustion pressure.',
+'Cylinder head':'Closes the top of the cylinders and carries the valves and spark plugs.',
+'Valve cover':'Keeps oil in and dirt out above the valve gear.',
+'Piston':'Pushed down by burning fuel and air, turning pressure into motion.',
+'Connecting rod':'Links a piston to the crankshaft.',
+'Crankshaft':'Turns the up-and-down motion of the pistons into rotation.',
+'Flywheel':'A heavy disc that smooths rotation and connects to the clutch or transmission.',
+'Camshaft':'Its lobes open the valves. It turns at half the crankshaft speed.',
+'Intake valve':'Opens to let fresh air (or air and fuel) into the cylinder.',
+'Exhaust valve':'Opens to let burnt gas out.',
+'Spark plug':'Makes the spark that ignites the fuel and air.',
+'Intake manifold':'Shares incoming air between the cylinders.',
+'Exhaust manifold':'Collects hot exhaust gas and sends it to the exhaust pipe.',
+'Oil pan':'The reservoir for the engine oil.',
+'Timing belt':'Keeps the camshafts in step with the crankshaft.',
+'Pulley':'A toothed or grooved wheel that drives or is driven by the belt.'};
+// Each cylinder: [position along crank, bank angle, crank pin angle] (simplified layouts)
+// Builds a V engine from one crank angle per pair of cylinders
+const vee=(half,pins,step)=>pins.flatMap((p,i)=>{const x=(i-(pins.length-1)/2)*step;return[[x-.15,-half,p],[x+.15,half,p]]});
+const ENGINES={
+'Single':{c:[[0,0,0]],n:'One cylinder. Simple and light, used in many small motorcycles and mowers.'},
+'Inline 6':{c:[0,240,120,120,240,0].map((p,i)=>[(i-2.5)*1.1,0,p]),n:'Six cylinders in one row. Very well balanced and smooth.'},
+'V10':{c:vee(36,[0,144,216,288,72],1.15),n:'Two banks of five. Found in some sports cars and heavy-duty trucks.'},
+'V12':{c:vee(30,[0,240,120,120,240,0],1.1),n:'Two banks of six. Extremely smooth, used in some luxury and supercars.'},
+'Inline 4':{c:[[-1.8,0,0],[-.6,0,180],[.6,0,180],[1.8,0,0]],n:'Four cylinders in one row. Compact and common in everyday cars.'},
+'V6':{c:[[-1.35,-30,0],[-1.05,30,60],[-.15,-30,240],[.15,30,300],[1.05,-30,120],[1.35,30,180]],n:'Two banks of three in a V. Short and smooth enough for sedans and SUVs.'},
+'V8':{c:[[-1.95,-45,0],[-1.65,45,0],[-.75,-45,90],[-.45,45,90],[.45,-45,270],[.75,45,270],[1.65,-45,180],[1.95,45,180]],n:'Two banks of four. Known for strong torque and a deep sound.'},
+'Flat 4 (boxer)':{c:[[-1.1,90,0],[-.7,-90,180],[.7,90,180],[1.1,-90,0]],n:'Cylinders lie flat and face away from each other, lowering the centre of gravity.'}};
+
+const CARS={'Single':'Benz Patent-Motorwagen (1886)','Inline 4':'Toyota Corolla, Honda Civic','Inline 6':'BMW M3 (E46), Toyota Supra (Mk4)','V6':'Nissan 350Z, Toyota Camry V6','V8':'Ford Mustang GT, Chevrolet Corvette (C7)','V10':'Dodge Viper, Lexus LFA','V12':'Ferrari 812 Superfast, Lamborghini Aventador','Flat 4 (boxer)':'Subaru Impreza WRX, classic VW Beetle'};
+let flat=false,side=false;
+// UI order: intro, go, engine heading, view heading, 3D, 2D, run, see inside, speed, take apart, reset, end/side, change, found in, drag hint, zoom hint, title
+const UI={
+en:['See what is under the hood. Pick an engine, watch it run, take it apart and point at any part to learn its name and job.','Choose an engine','Choose an engine','Choose a view','Open in 3D','Open in 2D','Run engine','See inside','Speed','Take apart','Reset view','Switch end / side','Change engine','Found in','Point at or tap a part. Drag to turn, pinch or scroll to zoom.','Point at or tap a part. Pinch or scroll to zoom.','Engine Explorer'],
+ar:['اكتشف ما يوجد تحت غطاء السيارة. اختر محركًا، وشاهده يعمل، وفكّكه، وأشر إلى أي قطعة لتعرف اسمها ووظيفتها.','اختر محركًا','اختر محركًا','اختر طريقة العرض','عرض ثلاثي الأبعاد','عرض ثنائي الأبعاد','تشغيل المحرك','رؤية الداخل','السرعة','تفكيك','إعادة ضبط العرض','منظر أمامي / جانبي','تغيير المحرك','يوجد في','أشر إلى قطعة أو المسها. اسحب للتدوير، واستعمل إصبعين أو العجلة للتكبير.','أشر إلى قطعة أو المسها. استعمل إصبعين أو العجلة للتكبير.','مستكشف المحركات'],
+fr:['Découvrez ce qui se cache sous le capot. Choisissez un moteur, regardez-le tourner, démontez-le et pointez une pièce pour connaître son nom et son rôle.','Choisir un moteur','Choisissez un moteur','Choisissez une vue','Ouvrir en 3D','Ouvrir en 2D','Faire tourner','Voir l’intérieur','Vitesse','Démonter','Réinitialiser la vue','Vue de face / de côté','Changer de moteur','Présent sur','Pointez ou touchez une pièce. Glissez pour tourner, pincez ou faites défiler pour zoomer.','Pointez ou touchez une pièce. Pincez ou faites défiler pour zoomer.','Explorateur de moteurs']};
+// Part names and roles, in the same order as ROLE
+const PARTS={
+ar:[['كتلة المحرك','الهيكل الأساسي، يضم الأسطوانات ويحمل عمود المرفق.'],['بطانة الأسطوانة','أنبوب أملس ينزلق داخله المكبس ويحفظ ضغط الاحتراق.'],['رأس الأسطوانات','يغلق الأسطوانات من الأعلى ويحمل الصمامات وشمعات الإشعال.'],['غطاء الصمامات','يحفظ الزيت في الداخل ويمنع دخول الأوساخ.'],['المكبس','يدفعه احتراق الوقود والهواء فيحوّل الضغط إلى حركة.'],['ذراع التوصيل','يربط المكبس بعمود المرفق.'],['عمود المرفق','يحوّل حركة المكابس صعودًا ونزولًا إلى دوران.'],['الحدافة','قرص ثقيل ينعّم الدوران ويتصل بالقابض أو ناقل الحركة.'],['عمود الكامات','تفتح نتوءاته الصمامات، ويدور بنصف سرعة عمود المرفق.'],['صمام السحب','يُفتح ليدخل الهواء أو خليط الهواء والوقود.'],['صمام العادم','يُفتح لإخراج الغازات المحترقة.'],['شمعة الإشعال','تُطلق شرارة تشعل الوقود والهواء.'],['مشعب السحب','يوزع الهواء على الأسطوانات.'],['مشعب العادم','يجمع غازات العادم الساخنة ويوجهها إلى أنبوب العادم.'],['حوض الزيت','خزان زيت المحرك.'],['سير التوقيت','يزامن أعمدة الكامات مع عمود المرفق.'],['البكرة','عجلة مسننة أو ذات أخاديد تدير السير أو يديرها.']],
+fr:[['Bloc-moteur','Le corps principal. Il contient les cylindres et soutient le vilebrequin.'],['Chemise de cylindre','Le tube lisse dans lequel coulisse le piston.'],['Culasse','Ferme le haut des cylindres et porte les soupapes et les bougies.'],['Cache-culbuteurs','Retient l’huile et protège la distribution de la saleté.'],['Piston','Poussé par la combustion, il transforme la pression en mouvement.'],['Bielle','Relie le piston au vilebrequin.'],['Vilebrequin','Transforme le va-et-vient des pistons en rotation.'],['Volant moteur','Disque lourd qui régularise la rotation et rejoint l’embrayage ou la transmission.'],['Arbre à cames','Ses cames ouvrent les soupapes. Il tourne à mi-vitesse du vilebrequin.'],['Soupape d’admission','S’ouvre pour laisser entrer l’air ou le mélange.'],['Soupape d’échappement','S’ouvre pour évacuer les gaz brûlés.'],['Bougie d’allumage','Produit l’étincelle qui enflamme le mélange.'],['Collecteur d’admission','Répartit l’air entre les cylindres.'],['Collecteur d’échappement','Rassemble les gaz chauds vers la ligne d’échappement.'],['Carter d’huile','Le réservoir d’huile du moteur.'],['Courroie de distribution','Synchronise les arbres à cames avec le vilebrequin.'],['Poulie','Roue crantée ou rainurée qui entraîne la courroie ou est entraînée par elle.']]};
+// Engine names and descriptions, in the same order as the cards
+const ENG={
+ar:[['أسطوانة واحدة','محرك بسيط وخفيف، يستعمل في كثير من الدراجات الصغيرة وجزازات العشب.'],['6 أسطوانات متتالية','ست أسطوانات في صف واحد، متوازن وسلس جدًا.'],['V10','صفان من خمس أسطوانات، في بعض السيارات الرياضية والشاحنات.'],['V12','صفان من ست أسطوانات، سلس للغاية، في بعض السيارات الفاخرة والخارقة.'],['4 أسطوانات متتالية','أربع أسطوانات في صف واحد، صغير وشائع في السيارات اليومية.'],['V6','صفان من ثلاث أسطوانات على شكل V، قصير وسلس.'],['V8','صفان من أربع أسطوانات، معروف بعزمه القوي وصوته العميق.'],['بوكسر 4','أسطوانات أفقية متقابلة تخفض مركز الثقل.']],
+fr:[['Monocylindre','Un seul cylindre. Simple et léger, courant sur les petites motos et les tondeuses.'],['6 en ligne','Six cylindres en une rangée, très équilibré et doux.'],['V10','Deux rangées de cinq, sur certaines sportives et des camions.'],['V12','Deux rangées de six, extrêmement doux, sur des voitures de luxe et des supercars.'],['4 en ligne','Quatre cylindres en une rangée, compact et très courant.'],['V6','Deux rangées de trois en V, court et doux.'],['V8','Deux rangées de quatre, connu pour son couple et son son grave.'],['4 à plat (boxer)','Cylindres couchés et opposés, qui abaissent le centre de gravité.']]};
+let lang='en';
+const pn=n=>lang==='en'?n:PARTS[lang][Object.keys(ROLE).indexOf(n)][0];
+const pr=n=>lang==='en'?ROLE[n]:PARTS[lang][Object.keys(ROLE).indexOf(n)][1];
+const en=n=>lang==='en'?[n,ENGINES[n].n]:ENG[lang][Object.keys(ENGINES).indexOf(n)];
+function translate(){
+ const t=UI[lang];
+ document.documentElement.lang=lang;document.documentElement.dir=lang==='ar'?'rtl':'ltr';document.title=t[16];
+ document.querySelector('h1').textContent=t[16];document.querySelector('#intro p').textContent=t[0];
+ const h=document.querySelectorAll('h2');h[0].textContent=t[2];h[1].textContent=t[3];
+ Object.entries({go:1,m3:4,m2:5,run:6,xray:7,sl:8,el:9,reset:10,side:11,back:12}).forEach(([id,i])=>$(id).textContent=t[i]);
+ [...$('engines').children].forEach((b,i)=>b.querySelector('b').textContent=en(Object.keys(ENGINES)[i])[0]);
+ chips();paint();
+}
+const canvas=$('c'),R=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(40,1,1,3000);
+scene.add(new THREE.HemisphereLight(0xffffff,0x334455,.9));
+const sun=new THREE.DirectionalLight(0xffffff,.8);sun.position.set(4,8,6);scene.add(sun);
+
+let engine,meshes=[],moving=[],cur='Inline 4',angle=0,running=!matchMedia('(prefers-reduced-motion: reduce)').matches,xray=true,hover=null,picked=null;
+const R_=.45,L=1.35,rad=d=>d*Math.PI/180;
+const box=(x,y,z)=>new THREE.BoxGeometry(x,y,z);
+const cyl=(r,h,axis,open)=>{const g=new THREE.CylinderGeometry(r,r,h,28,1,!!open);if(axis==='x')g.rotateZ(Math.PI/2);return g};
+
+function part(name,geo,color,parent,pos,ex,shell){
+ const m=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color,metalness:.45,roughness:.45,side:THREE.DoubleSide}));
+ m.position.set(...pos);
+ m.userData={name,shell,base:m.position.clone(),ex:new THREE.Vector3(...(ex||[0,0,0]))};
+ parent.add(m);meshes.push(m);return m;
+}
+const tube=(pts,r)=>new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),24,r,10);
+
+function build(){
+ if(engine){scene.remove(engine);meshes.forEach(m=>{m.geometry.dispose();m.material.dispose()})}
+ engine=new THREE.Group();scene.add(engine);meshes=[];moving=[];hover=picked=null;
+ const cs=ENGINES[cur].c,xs=cs.map(c=>c[0]),min=Math.min(...xs)-.65,max=Math.max(...xs)+.65,len=max-min,mid=(max+min)/2;
+ const crank=new THREE.Group();engine.add(crank);moving.push(()=>crank.rotation.x=angle);
+ part('Crankshaft',cyl(.14,len+.7,'x'),0x8d99a6,crank,[mid,0,0],[0,-1,0]);
+ cs.forEach(([x,bank,off],i)=>{
+  const o=rad(off),t=rad(bank),py=R_*Math.cos(o),pz=R_*Math.sin(o);
+  part('Crankshaft',cyl(.11,.36,'x'),0xb8c2cc,crank,[x,py,pz],[0,-1,0]);
+  [-.2,.2].forEach(d=>part('Crankshaft',box(.09,R_+.3,.26),0x6f7b87,crank,[x+d,py/2,pz/2],[0,-1,0]).rotation.x=o);
+  const g=new THREE.Group();g.rotation.x=t;engine.add(g);
+  part('Cylinder liner',cyl(.47,1.35,'y',true),0x9fb4c4,g,[x,1.55,0],[0,.7,0],true);
+  const piston=part('Piston',cyl(.43,.45),0xe3e7ea,g,[x,1.6,0]);
+  const rod=part('Connecting rod',box(.13,L,.17),0xc9862f,g,[x,1,0]);
+  const head=part('Cylinder head',box(1,.34,1.1),0x7d8b99,g,[x,2.5,0],[0,1.6,0],true);
+  part('Spark plug',cyl(.07,.55),0xf4f1e8,g,[x,2.85,0],[0,2.3,0]);
+  const valves=[[-.25,'Intake valve',0x3d8bd4,0],[.25,'Exhaust valve',0xc94f3d,1]].map(([z,n,col,ex])=>{
+   const v=part(n,cyl(.04,.6),col,g,[x,2.55,z],[0,2,0]);
+   const disc=new THREE.Mesh(cyl(.17,.07),v.material);disc.position.y=-.3;disc.userData={name:n,child:true};v.add(disc);
+   const lobe=part('Camshaft',cyl(.15,.16,'x'),0xb8c2cc,g,[x,3,z],[0,2.7,0]);
+   lobe.geometry.translate(0,.05,0);
+   return{v,lobe,phase:off+(ex?-180:180)+(i%2?360:0)};
+  });
+  part('Valve cover',box(1,.4,1.05),0xb23a30,g,[x,3.25,0],[0,3.5,0],true);
+  moving.push(e=>{
+   const b=angle+o-t,y=R_*Math.cos(b),z=R_*Math.sin(b),h=y+Math.sqrt(L*L-z*z);
+   piston.position.y=h+e*1.1;
+   rod.position.set(x,(h+y)/2+e*.4,z/2);rod.rotation.x=Math.atan2(-z,h-y);
+   valves.forEach(({v,lobe,phase})=>{
+    const c=(angle+rad(phase))/2,lift=Math.pow(Math.max(0,Math.cos(c)),6)*.16;
+    v.position.y-=lift;lobe.rotation.x=c+Math.PI;
+   });
+  });
+ });
+ const banks=[...new Set(cs.map(c=>c[1]))];
+ banks.forEach(bank=>{
+  const g=new THREE.Group();g.rotation.x=rad(bank);engine.add(g);
+  const s=bank<0?-1:1;
+  part('Camshaft',cyl(.06,len,'x'),0x8d99a6,g,[mid,3,-.25],[0,2.7,0]);
+  part('Camshaft',cyl(.06,len,'x'),0x8d99a6,g,[mid,3,.25],[0,2.7,0]);
+  part('Engine block',box(len,1.4,1.15),0x55697c,g,[mid,1.45,0],[0,0,s*1.4],true);
+  part('Pulley',cyl(.3,.14,'x'),0x39444f,g,[min-.3,3,0],[-1.2,2.7,0]);
+  [-.3,.3].forEach(z=>part('Timing belt',box(.1,3,.05),0x22282e,g,[min-.3,1.5,z],[-1.8,0,0]));
+  cs.filter(c=>c[1]===bank).forEach(([x])=>{
+   [['Intake manifold',-s,0x7fa9c9],['Exhaust manifold',s,0xa86a48]].forEach(([n,d,col])=>{
+    const v=(a,y,z)=>new THREE.Vector3(a,y,z);
+    part(n,tube([v(x,2.5,d*.5),v(x,2.55,d*.95),v(x,2.1,d*1.25)],.13),col,g,[0,0,0],[0,.8,d*1.6]);
+   });
+  });
+  [['Intake manifold',-s,0x7fa9c9],['Exhaust manifold',s,0xa86a48]].forEach(([n,d,col])=>part(n,cyl(.19,len-.4,'x'),col,g,[mid,2.1,d*1.25],[0,.8,d*1.6]));
+ });
+ part('Engine block',box(len,1.2,1.5),0x55697c,engine,[mid,0,0],[0,-.3,-2.2],true);
+ part('Oil pan',box(len-.3,.5,1.3),0x2f3b47,engine,[mid,-1,0],[0,-2.2,0],true);
+ part('Pulley',cyl(.45,.2,'x'),0x39444f,crank,[min-.3,0,0],[-1.2,-1,0]);
+ const fw=part('Flywheel',cyl(1,.2,'x'),0x6f7b87,crank,[max+.35,0,0],[1.6,-1,0]);
+ for(let i=0;i<8;i++){const b=new THREE.Mesh(cyl(.08,.24,'x'),fw.material);b.position.set(0,.7*Math.cos(i*Math.PI/4),.7*Math.sin(i*Math.PI/4));b.userData={name:'Flywheel',child:true};fw.add(b)}
+ chips();paint();
+}
+
+function paint(){
+ const on=hover||picked;
+ meshes.forEach(m=>{
+  const g=xray&&m.userData.shell&&m.userData.name!==on;
+  m.material.transparent=g;m.material.opacity=g?.14:1;m.material.depthWrite=!g;
+  const u=m.userData;u.col=u.col??m.material.color.getHex();
+  m.material.color.set(flat?0:u.col);
+  m.material.emissive.set(u.name===on?0xd07800:flat?u.col:0);m.material.needsUpdate=true;
+ });
+ $('info').innerHTML=on?`<b>${pn(on)}</b>${pr(on)}`:`<b>${en(cur)[0]}</b>${en(cur)[1]}<br>${UI[lang][13]}: <bdi>${CARS[cur]}</bdi><br><span>${UI[lang][flat?15:14]}</span>`;
+ [...$('parts').children].forEach(b=>b.setAttribute('aria-pressed',b.dataset.p===picked));
+}
+function chips(){
+ $('parts').replaceChildren(...Object.keys(ROLE).map(n=>{const b=document.createElement('button');b.textContent=pn(n);b.dataset.p=n;b.onclick=()=>{picked=picked===n?null:n;paint()};return b}));
+}
+
+const view={th:.7,ph:1.15,d:13},ray=new THREE.Raycaster(),ptr=new Map();let moved=0,pinch=0;
+function pick(e){
+ const r=canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
+ ray.setFromCamera({x:x/r.width*2-1,y:1-y/r.height*2},cam);
+ const hits=ray.intersectObjects(engine.children,true);
+ const h=hits.find(h=>!(xray&&h.object.userData.shell))||hits[0];
+ const n=h?h.object.userData.name:null,tip=$('tip');
+ tip.style.display=n?'block':'none';
+ if(n){tip.textContent=pn(n);tip.style.left=Math.min(x+14,r.width-150)+'px';tip.style.top=Math.max(y-36,4)+'px'}
+ return n;
+}
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);ptr.set(e.pointerId,e);if(ptr.size===1)moved=0;else moved=99;pinch=0;hover=pick(e);paint()};
+canvas.onpointermove=e=>{
+ const p=ptr.get(e.pointerId);
+ if(!p){const n=pick(e);if(n!==hover){hover=n;paint()}return}
+ ptr.set(e.pointerId,e);
+ if(ptr.size===2){const[a,b]=[...ptr.values()],d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);if(pinch)zoom(pinch/d);pinch=d;return}
+ const dx=e.clientX-p.clientX,dy=e.clientY-p.clientY;moved+=Math.abs(dx)+Math.abs(dy);
+ if(!flat){view.th-=dx*.008;view.ph=Math.min(3,Math.max(.15,view.ph-dy*.008));}
+ if(moved>8){hover=null;$('tip').style.display='none';paint()}
+};
+canvas.onpointerup=canvas.onpointercancel=e=>{
+ if(e.type==='pointerup'&&moved<=8){picked=pick(e);if(e.pointerType!=='mouse')hover=null;paint()}
+ ptr.delete(e.pointerId);pinch=0;
+};
+canvas.onpointerleave=()=>{hover=null;$('tip').style.display='none';paint()};
+const zoom=f=>view.d=Math.min(30,Math.max(5,view.d*f));
+canvas.onwheel=e=>{e.preventDefault();zoom(e.deltaY>0?1.08:.92)};
+
+Object.keys(ENGINES).forEach(n=>{const b=document.createElement('button');b.innerHTML=`<b>${n}</b><small>${CARS[n]}</small>`;b.setAttribute('aria-pressed',n===cur);
+ b.onclick=()=>{cur=n;[...$('engines').children].forEach(c=>c.setAttribute('aria-pressed',c===b));build()};$('engines').append(b)});
+function open_(two){
+ flat=two;side=false;$('viewer').hidden=false;$('side').hidden=!two;
+ $('m2').setAttribute('aria-pressed',two);$('m3').setAttribute('aria-pressed',!two);
+ paint();$('viewer').scrollIntoView();
+}
+$('m3').onclick=()=>open_(false);$('m2').onclick=()=>open_(true);
+$('side').onclick=()=>side=!side;
+$('go').onclick=()=>$('options').scrollIntoView();
+$('back').onclick=()=>$('options').scrollIntoView();
+$('run').setAttribute('aria-pressed',running);
+$('run').onclick=e=>{running=!running;e.target.setAttribute('aria-pressed',running)};
+$('xray').onclick=e=>{xray=!xray;e.target.setAttribute('aria-pressed',xray);paint()};
+$('reset').onclick=()=>Object.assign(view,{th:.7,ph:1.15,d:13});
+
+let last=0;
+function loop(t){
+ const dt=Math.min((t-last)/1000,.05);last=t;
+ if(running)angle+=dt*+$('speed').value;
+ const e=+$('explode').value;
+ meshes.forEach(m=>m.position.copy(m.userData.base).addScaledVector(m.userData.ex,e));
+ moving.forEach(f=>f(e));
+ const w=canvas.clientWidth,h=canvas.clientHeight;
+ if(!w){requestAnimationFrame(loop);return}
+ R.setSize(w,h,false);cam.aspect=w/h;cam.fov=flat?4:40;cam.updateProjectionMatrix();
+ const span=Math.max(...ENGINES[cur].c.map(c=>c[0]))*2;
+ const d=view.d*Math.max(1,.55+span/8)*(1+e*.5)*Math.max(1,1.2/cam.aspect);
+ const k=flat?10.43:1,th=flat?(side?0:-Math.PI/2):view.th,ph=flat?Math.PI/2:view.ph;
+ cam.position.set(k*d*Math.sin(ph)*Math.sin(th),1+k*d*Math.cos(ph),k*d*Math.sin(ph)*Math.cos(th));
+ cam.lookAt(0,1,0);
+ R.render(scene,cam);requestAnimationFrame(loop);
+}
+build();
+$('lang').onchange=e=>{lang=e.target.value;try{localStorage.setItem('lang',lang)}catch{}translate()};
+try{const l=localStorage.getItem('lang');if(UI[l])lang=$('lang').value=l}catch{}
+translate();requestAnimationFrame(loop);
+</script>
+</body>
+</html>
